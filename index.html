@@ -1,0 +1,538 @@
+import pygame
+import sys
+import time
+import mysql.connector
+from datetime import datetime
+
+# ==================== DATABASE SETUP ====================
+def setup_database():
+    """Database connection aur table create karna"""
+    try:
+        # Connect to database
+        conn = mysql.connector.connect(
+            host="localhost",
+            user="root",
+            password="Faizan@2006",
+            database="tower_game"
+        )
+        cursor = conn.cursor()
+        
+        print("✓ Database connected successfully!")
+        return conn, cursor
+        
+    except mysql.connector.Error as e:
+        print(f"❌ Database Error: {e}")
+        return None, None
+
+def save_score(cursor, conn, player_name, disks, moves, time_taken):
+    """Score database mein save karna"""
+    try:
+        query = """
+            INSERT INTO scores 
+            (player_name, disks, moves, time_taken)
+            VALUES (%s, %s, %s, %s)
+        """
+        values = (player_name, disks, moves, time_taken)
+        cursor.execute(query, values)
+        conn.commit()
+        print(f"✓ Score saved! Player: {player_name}, Moves: {moves}, Time: {time_taken}s")
+        return True
+    except mysql.connector.Error as e:
+        print(f"❌ Failed to save score: {e}")
+        return False
+
+# ==================== PYGAME INITIALIZATION ====================
+pygame.init()
+
+# Screen settings
+WIDTH, HEIGHT = 1200, 700
+screen = pygame.display.set_mode((WIDTH, HEIGHT))
+pygame.display.set_caption("Tower of Hanoi - Animated Game")
+
+# Colors
+WHITE = (255, 255, 255)
+BLACK = (0, 0, 0)
+RED = (231, 76, 60)
+BLUE = (52, 152, 219)
+GREEN = (46, 204, 113)
+YELLOW = (241, 196, 15)
+PURPLE = (155, 89, 182)
+ORANGE = (230, 126, 34)
+GRAY = (149, 165, 166)
+DARK_BLUE = (44, 62, 80)
+GOLD = (255, 215, 0)
+
+# Disk colors
+DISK_COLORS = [RED, ORANGE, YELLOW, GREEN, BLUE, PURPLE, (255, 105, 180), (138, 43, 226)]
+
+# Fonts
+title_font = pygame.font.Font(None, 60)
+font = pygame.font.Font(None, 36)
+small_font = pygame.font.Font(None, 28)
+
+# ==================== TOWER CLASS ====================
+class Tower:
+    def __init__(self, x, y, name):
+        self.x = x
+        self.y = y
+        self.name = name
+        self.disks = []
+        self.rod_width = 15
+        self.rod_height = 300
+        self.base_width = 200
+        self.base_height = 20
+        
+    def draw(self, screen, selected=False):
+        # Base draw karna
+        base_color = GOLD if selected else (139, 69, 19)
+        pygame.draw.rect(screen, base_color, 
+                        (self.x - self.base_width//2, self.y, 
+                         self.base_width, self.base_height))
+        
+        # Rod draw karna
+        rod_color = YELLOW if selected else (160, 82, 45)
+        pygame.draw.rect(screen, rod_color,
+                        (self.x - self.rod_width//2, self.y - self.rod_height,
+                         self.rod_width, self.rod_height))
+        
+        # Tower name
+        color = GOLD if selected else WHITE
+        text = font.render(f"Tower {self.name}", True, color)
+        screen.blit(text, (self.x - text.get_width()//2, self.y + 30))
+        
+        # Disks draw karna
+        for i, disk in enumerate(self.disks):
+            disk_y = self.y - (i + 1) * 35
+            disk.draw(screen, self.x, disk_y)
+    
+    def add_disk(self, disk):
+        self.disks.append(disk)
+    
+    def remove_disk(self):
+        if self.disks:
+            return self.disks.pop()
+        return None
+    
+    def top_disk(self):
+        if self.disks:
+            return self.disks[-1]
+        return None
+    
+    def can_place(self, disk):
+        if not self.disks:
+            return True
+        return disk.size < self.top_disk().size
+
+# ==================== DISK CLASS ====================
+class Disk:
+    def __init__(self, size, num_disks):
+        self.size = size
+        self.width = 40 + size * 25
+        self.height = 30
+        self.color = DISK_COLORS[size - 1] if size <= len(DISK_COLORS) else GRAY
+        
+    def draw(self, screen, x, y):
+        # Shadow effect
+        shadow_rect = pygame.Rect(x - self.width//2 + 3, y + 3, self.width, self.height)
+        pygame.draw.rect(screen, (0, 0, 0, 50), shadow_rect, border_radius=8)
+        
+        # Main disk
+        disk_rect = pygame.Rect(x - self.width//2, y, self.width, self.height)
+        pygame.draw.rect(screen, self.color, disk_rect, border_radius=8)
+        
+        # Border
+        pygame.draw.rect(screen, WHITE, disk_rect, 3, border_radius=8)
+        
+        # Size number
+        text = small_font.render(str(self.size), True, WHITE)
+        screen.blit(text, (x - text.get_width()//2, y + 5))
+
+# ==================== GAME CLASS ====================
+class HanoiGame:
+    def __init__(self, num_disks, player_name):
+        self.num_disks = num_disks
+        self.player_name = player_name
+        self.moves = 0
+        self.start_time = time.time()
+        self.selected_tower = None
+        self.game_won = False
+        self.message = "Click on a tower to select it"
+        self.message_color = WHITE
+        self.animating = False
+        self.score_saved = False
+        
+        # Towers create karna
+        self.towers = {
+            'A': Tower(200, 500, 'A'),
+            'B': Tower(600, 500, 'B'),
+            'C': Tower(1000, 500, 'C')
+        }
+        
+        # Initial disks Tower A mein
+        for i in range(num_disks, 0, -1):
+            disk = Disk(i, num_disks)
+            self.towers['A'].add_disk(disk)
+    
+    def get_time_elapsed(self):
+        return round(time.time() - self.start_time, 1)
+    
+    def handle_click(self, pos):
+        if self.animating or self.game_won:
+            return
+        
+        x, y = pos
+        clicked_tower = None
+        
+        # Check which tower was clicked
+        for name, tower in self.towers.items():
+            if (tower.x - tower.base_width//2 < x < tower.x + tower.base_width//2 and
+                tower.y - tower.rod_height < y < tower.y + tower.base_height):
+                clicked_tower = name
+                break
+        
+        if not clicked_tower:
+            return
+        
+        if self.selected_tower is None:
+            # First click - select source tower
+            if not self.towers[clicked_tower].disks:
+                self.message = "❌ This tower is empty!"
+                self.message_color = RED
+                return
+            
+            self.selected_tower = clicked_tower
+            self.message = f"✓ Selected Tower {clicked_tower}. Now click destination."
+            self.message_color = GREEN
+        else:
+            # Second click - move disk
+            if self.selected_tower == clicked_tower:
+                self.selected_tower = None
+                self.message = "Cancelled. Select a tower again."
+                self.message_color = WHITE
+                return
+            
+            src_tower = self.towers[self.selected_tower]
+            dst_tower = self.towers[clicked_tower]
+            disk = src_tower.top_disk()
+            
+            if not dst_tower.can_place(disk):
+                self.message = "❌ Invalid! Larger disk cannot go on smaller disk."
+                self.message_color = RED
+                self.selected_tower = None
+                return
+            
+            # Move disk with animation
+            self.animate_move(self.selected_tower, clicked_tower)
+            
+    def animate_move(self, src_name, dst_name):
+        """Disk ko animate karke move karna"""
+        self.animating = True
+        src_tower = self.towers[src_name]
+        dst_tower = self.towers[dst_name]
+        
+        disk = src_tower.remove_disk()
+        
+        # Animation frames
+        start_x = src_tower.x
+        start_y = src_tower.y - len(src_tower.disks) * 35 - 35
+        
+        end_x = dst_tower.x
+        end_y = dst_tower.y - len(dst_tower.disks) * 35 - 35
+        
+        # Upward movement
+        for step in range(20):
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit()
+                    sys.exit()
+            
+            screen.fill(DARK_BLUE)
+            
+            # Draw all towers
+            for name, tower in self.towers.items():
+                tower.draw(screen, name == self.selected_tower)
+            
+            # Draw moving disk
+            y = start_y - (step * 10)
+            disk.draw(screen, start_x, y)
+            
+            self.draw_ui()
+            pygame.display.flip()
+            pygame.time.delay(15)
+        
+        # Horizontal movement
+        for step in range(20):
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit()
+                    sys.exit()
+            
+            screen.fill(DARK_BLUE)
+            
+            for name, tower in self.towers.items():
+                tower.draw(screen, name == self.selected_tower)
+            
+            x = start_x + (end_x - start_x) * step / 20
+            disk.draw(screen, x, start_y - 200)
+            
+            self.draw_ui()
+            pygame.display.flip()
+            pygame.time.delay(15)
+        
+        # Downward movement
+        for step in range(20):
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    pygame.quit()
+                    sys.exit()
+            
+            screen.fill(DARK_BLUE)
+            
+            for name, tower in self.towers.items():
+                tower.draw(screen, name == self.selected_tower)
+            
+            y = start_y - 200 + (end_y - (start_y - 200)) * step / 20
+            disk.draw(screen, end_x, y)
+            
+            self.draw_ui()
+            pygame.display.flip()
+            pygame.time.delay(15)
+        
+        # Disk ko destination tower mein add karna
+        dst_tower.add_disk(disk)
+        self.moves += 1
+        self.message = f"Moved disk {disk.size} from {src_name} to {dst_name}"
+        self.message_color = GREEN
+        self.selected_tower = None
+        self.animating = False
+        
+        # Check win condition
+        if len(self.towers['C'].disks) == self.num_disks:
+            self.game_won = True
+            self.message = f"🎉 YOU WON! Congratulations {self.player_name}!"
+            self.message_color = GOLD
+    
+    def draw_ui(self):
+        """UI elements draw karna"""
+        # Title
+        title = title_font.render("Tower of Hanoi", True, GOLD)
+        screen.blit(title, (WIDTH//2 - title.get_width()//2, 20))
+        
+        # Player info
+        player_text = font.render(f"Player: {self.player_name}", True, WHITE)
+        screen.blit(player_text, (50, 100))
+        
+        # Stats box
+        stats_y = 150
+        moves_text = font.render(f"Moves: {self.moves}", True, YELLOW)
+        screen.blit(moves_text, (50, stats_y))
+        
+        time_text = font.render(f"Time: {self.get_time_elapsed()}s", True, YELLOW)
+        screen.blit(time_text, (50, stats_y + 40))
+        
+        disks_text = font.render(f"Disks: {self.num_disks}", True, YELLOW)
+        screen.blit(disks_text, (50, stats_y + 80))
+        
+        optimal = 2**self.num_disks - 1
+        optimal_text = small_font.render(f"Optimal: {optimal} moves", True, GRAY)
+        screen.blit(optimal_text, (50, stats_y + 120))
+        
+        # Message
+        msg_text = font.render(self.message, True, self.message_color)
+        screen.blit(msg_text, (WIDTH//2 - msg_text.get_width()//2, 600))
+        
+        # Instructions
+        inst1 = small_font.render("Click on tower to select → Click destination to move", True, GRAY)
+        screen.blit(inst1, (WIDTH//2 - inst1.get_width()//2, HEIGHT - 60))
+        
+        inst2 = small_font.render("Goal: Move all disks from A to C", True, GRAY)
+        screen.blit(inst2, (WIDTH//2 - inst2.get_width()//2, HEIGHT - 30))
+
+# ==================== MAIN MENU ====================
+def main_menu():
+    """Main menu screen"""
+    player_name = ""
+    num_disks = 3
+    input_active = True
+    
+    clock = pygame.time.Clock()
+    
+    while True:
+        screen.fill(DARK_BLUE)
+        
+        # Title
+        title = title_font.render("Tower of Hanoi", True, GOLD)
+        screen.blit(title, (WIDTH//2 - title.get_width()//2, 100))
+        
+        subtitle = small_font.render("Animated Puzzle Game", True, WHITE)
+        screen.blit(subtitle, (WIDTH//2 - subtitle.get_width()//2, 170))
+        
+        # Player name input
+        name_label = font.render("Enter Your Name:", True, WHITE)
+        screen.blit(name_label, (WIDTH//2 - name_label.get_width()//2, 250))
+        
+        # Input box
+        input_box = pygame.Rect(WIDTH//2 - 200, 300, 400, 50)
+        color = GREEN if input_active else GRAY
+        pygame.draw.rect(screen, color, input_box, 3)
+        
+        name_surface = font.render(player_name, True, WHITE)
+        screen.blit(name_surface, (input_box.x + 10, input_box.y + 10))
+        
+        # Disk selection
+        disk_label = font.render(f"Number of Disks: {num_disks}", True, WHITE)
+        screen.blit(disk_label, (WIDTH//2 - disk_label.get_width()//2, 400))
+        
+        # Slider
+        slider_x = WIDTH//2 - 150
+        slider_y = 450
+        pygame.draw.line(screen, WHITE, (slider_x, slider_y), (slider_x + 300, slider_y), 5)
+        
+        slider_pos = slider_x + (num_disks - 3) * 60
+        pygame.draw.circle(screen, YELLOW, (int(slider_pos), slider_y), 15)
+        
+        disk_text = small_font.render("3        4        5        6        7", True, GRAY)
+        screen.blit(disk_text, (slider_x - 10, slider_y + 20))
+        
+        # Start button
+        button_rect = pygame.Rect(WIDTH//2 - 100, 550, 200, 60)
+        pygame.draw.rect(screen, GREEN, button_rect, border_radius=10)
+        pygame.draw.rect(screen, WHITE, button_rect, 3, border_radius=10)
+        
+        start_text = font.render("START GAME", True, WHITE)
+        screen.blit(start_text, (button_rect.x + button_rect.width//2 - start_text.get_width()//2,
+                                 button_rect.y + 15))
+        
+        pygame.display.flip()
+        
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return None, None
+            
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_RETURN and player_name:
+                    return player_name, num_disks
+                elif event.key == pygame.K_BACKSPACE:
+                    player_name = player_name[:-1]
+                elif len(player_name) < 20 and event.unicode.isprintable():
+                    player_name += event.unicode
+            
+            if event.type == pygame.MOUSEBUTTONDOWN:
+                x, y = event.pos
+                
+                # Check slider click
+                if slider_y - 20 < y < slider_y + 20 and slider_x < x < slider_x + 300:
+                    num_disks = min(7, max(3, 3 + int((x - slider_x) / 60)))
+                
+                # Check start button
+                if button_rect.collidepoint(event.pos) and player_name:
+                    return player_name, num_disks
+        
+        clock.tick(60)
+
+# ==================== MAIN GAME LOOP ====================
+def main():
+    # Database connection
+    print("\n" + "="*50)
+    print("Connecting to MySQL database...")
+    print("="*50)
+    
+    conn, cursor = setup_database()
+    
+    if not conn:
+        print("\n❌ Failed to connect to database!")
+        print("Please check:")
+        print("1. MySQL server is running")
+        print("2. Username and password are correct")
+        print("3. You have necessary permissions")
+        input("\nPress Enter to continue without database...")
+    
+    while True:
+        player_name, num_disks = main_menu()
+        
+        if player_name is None:
+            break
+        
+        game = HanoiGame(num_disks, player_name)
+        clock = pygame.time.Clock()
+        
+        running = True
+        while running:
+            screen.fill(DARK_BLUE)
+            
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT:
+                    running = False
+                    if conn:
+                        conn.close()
+                    pygame.quit()
+                    sys.exit()
+                
+                if event.type == pygame.MOUSEBUTTONDOWN and not game.game_won:
+                    game.handle_click(event.pos)
+                
+                # Press any key to continue after win
+                if event.type == pygame.KEYDOWN and game.game_won:
+                    running = False
+            
+            # Draw towers
+            for name, tower in game.towers.items():
+                tower.draw(screen, name == game.selected_tower)
+            
+            # Draw UI
+            game.draw_ui()
+            
+            # Win screen
+            if game.game_won:
+                time_taken = game.get_time_elapsed()
+                
+                # Save to database (only once)
+                if not game.score_saved and conn and cursor:
+                    success = save_score(cursor, conn, player_name, num_disks, game.moves, time_taken)
+                    game.score_saved = True
+                
+                # Win overlay
+                overlay = pygame.Surface((WIDTH, HEIGHT))
+                overlay.set_alpha(200)
+                overlay.fill(BLACK)
+                screen.blit(overlay, (0, 0))
+                
+                win_text = title_font.render("🎉 CONGRATULATIONS! 🎉", True, GOLD)
+                screen.blit(win_text, (WIDTH//2 - win_text.get_width()//2, 150))
+                
+                stats = [
+                    f"Player: {player_name}",
+                    f"Disks: {num_disks}",
+                    f"Moves: {game.moves}",
+                    f"Time: {time_taken}s",
+                    f"Optimal: {2**num_disks - 1} moves"
+                ]
+                
+                y = 250
+                for stat in stats:
+                    text = font.render(stat, True, WHITE)
+                    screen.blit(text, (WIDTH//2 - text.get_width()//2, y))
+                    y += 50
+                
+                if conn and game.score_saved:
+                    save_text = small_font.render("✓ Score saved to MySQL database", True, GREEN)
+                    screen.blit(save_text, (WIDTH//2 - save_text.get_width()//2, y + 30))
+                else:
+                    save_text = small_font.render("❌ Database not connected", True, RED)
+                    screen.blit(save_text, (WIDTH//2 - save_text.get_width()//2, y + 30))
+                
+                continue_text = small_font.render("Press any key to continue or ESC to exit", True, GRAY)
+                screen.blit(continue_text, (WIDTH//2 - continue_text.get_width()//2, y + 80))
+            
+            pygame.display.flip()
+            clock.tick(60)
+    
+    if conn:
+        conn.close()
+        print("\n✓ Database connection closed")
+    
+    pygame.quit()
+    print("\nThanks for playing! 🎮")
+
+if __name__ == "__main__":
+    main()
